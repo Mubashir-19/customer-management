@@ -1,0 +1,304 @@
+Specification — Customer Management System
+
+A lightweight Flutter mobile app for milk suppliers to manage customer records, daily quantities & extras, generate reports, and keep manual backups on the user’s Google Drive. No on-platform payments tracking.
+
+1) Overview / Goals
+
+App name: Customer Management System.
+
+Purpose: let a supplier record daily milk quantities, price overrides, extras, and customer details; generate downloadable reports (PDF or PNG); import customer contacts from the phone; and create/restore user-controlled backups to Google Drive with notes.
+
+Key constraint: no automatic cloud sync — backups are manual/On-demand uploads or updates to the user’s Google Drive. All day-to-day data is local on the device.
+
+2) Key features (high level)
+
+Customer CRUD (create, read, update, delete) with phone contact import option.
+
+Daily order/entry per customer (date, session, liters, unit price, extras, notes).
+
+Append-only audit log for edits (who/when/what).
+
+Manual Backups: export local DB → single JSON backup file (contains data + metadata + notes). User chooses to upload or update a backup file on their Google Drive.
+
+Backup management UI: list of backups, attached notes, checksum, last modified timestamp, restore preview.
+
+Report generation: export reports as PDF or PNG (accessibility). Multiple report templates (daily summary, customer statement, full list).
+
+Offline-first: full app functionality while offline; backups require network.
+
+Optional: write-back to phone contacts (permission-controlled).
+
+3) Data model (core entities)
+
+Use an object or lightweight relational model stored locally (Isar/Drift/Hive — see Tech Stack). Example JSON schema for a backup file:
+
+{
+  "spec_version": "1.0",
+  "app": "Customer Management System",
+  "device_id": "device-uuid",
+  "created_at": "2025-09-20T14:05:00Z",
+  "notes": "End of month backup; verified",
+  "checksum_sha256": "<hex>",
+  "customers": [
+    {
+      "id": "cust_001",
+      "name": "Ali Khan",
+      "phone": "+92XXXXXXXXXX",
+      "address": "Street 1, Town",
+      "default_price_per_liter": 120.0,
+      "preferred_sessions": ["morning","evening"],
+      "notes": "Prefers evening delivery",
+      "created_at": "...",
+      "updated_at": "..."
+    }
+  ],
+  "orders": [
+    {
+      "id": "order_20250920_cust_001_morning",
+      "customer_id": "cust_001",
+      "date": "2025-09-20",
+      "session": "morning",
+      "quantity_liters": 1.5,
+      "unit_price": 120.0,
+      "extras": [{"name":"yogurt","qty":1,"price":50}],
+      "total_amount": 230,
+      "status": "billed",
+      "edited_by": "user",
+      "edited_at": "..."
+    }
+  ],
+  "audit_log": [
+    {"id":"log1","entity_type":"order","entity_id":"order_...","action":"update","previous_value":"...","new_value":"...","user":"user","timestamp":"..."}
+  ]
+}
+
+
+Notes:
+
+spec_version for future schema changes.
+
+Backups are full snapshots. (Simpler and robust; can add deltas later.)
+
+No payments collection — payment handled off-platform per request.
+
+4) Backup design & Google Drive integration (detailed)
+
+User intent: backups only when user requests. App must let user Upload new backup, Update existing backup, Download/Restore, and Attach notes.
+
+Authentication & Scopes
+
+Use google_sign_in for OAuth sign-in.
+
+Use Drive API scopes:
+
+drive.file (recommended): app can create and manage files it creates. Simpler and privacy-friendly.
+
+Optionally appDataFolder (drive.appdata) if you want hidden app-only storage (not visible in Drive UI). But user asked for Drive access and ability to inspect/update backups; so drive.file and storing in a clearly named folder (e.g., CustomerManagementSystem Backups) is better UX.
+
+Backup file naming & metadata
+
+File name pattern: cms-backup-<device-id>-<YYYYMMDDTHHMMSS>.json
+
+Store notes in Drive file description and embed same notes inside the JSON notes field.
+
+Save checksum (SHA-256) inside JSON and also store as custom property or in file description for quick verification.
+
+Upload vs Update flow
+
+Upload (new):
+
+User taps "Create backup".
+
+App serializes local DB → JSON (spec_version, created_at, notes, checksum).
+
+Prompt user to enter backup note (optional).
+
+Create folder CustomerManagementSystem Backups in Drive if not exists.
+
+Upload file to that folder. Save returned fileId locally.
+
+Show success + timestamp.
+
+Update (replace existing backup file):
+
+Show list of backup files in Drive (by folder or search prefix).
+
+User chooses a file → app downloads metadata to preview.
+
+User taps "Update backup" → app uploads new JSON and replaces file content (keep same fileId). Update modified_at.
+
+Optionally keep previous versions by copying old file with suffix -old-<timestamp> before replace (user choice).
+
+Restore:
+
+User picks a backup file from Drive or local backups list.
+
+App fetches file, verifies checksum, presents a restore preview (count customers, latest date, device id, notes).
+
+Provide merge options:
+
+Replace local DB (overwrite).
+
+Merge: add new customers/orders; on id collisions show conflict UI (choose keep local, keep backup, or merge).
+
+After restore, write an audit entry and create an automatic local backup before applying the restore (undo safety).
+
+Verification & Notes
+
+Always compute/compare checksum after download.
+
+Show file notes, created_at, modified_at, device_id, and checksum in UI.
+
+Allow user to attach/add notes after upload/update (update file description and JSON notes).
+
+5) Reports: PDF + PNG (accessibility)
+
+Use pdf package to generate well-formatted PDFs (header, logo, table line items, totals, page numbers). Use printing for preview and sharing.
+
+For PNG accessibility option:
+
+Render the same report layout as a Flutter widget and capture it as an image via RepaintBoundary → toImage() → encode PNG. Or convert PDF first page to PNG if simpler.
+
+Report templates to include:
+
+Daily summary: total liters per session, total items extras, simple itemized rows per customer (date + session + qty + unit price + total).
+
+Customer statement: all orders for a selected customer and date range.
+
+Full customer list: contact info + default price + preferred sessions.
+
+Accessibility considerations:
+
+Provide high-contrast template and large-font PNG option.
+
+Include alt textual summary when sharing (e.g., a brief text summary attached to the exported file or included as first page in PDF).
+
+6) Contacts: pull from phone + full CRUD
+
+Import: allow user to import all contacts (or selected contacts) from phone into the app local customers table. Use flutter_contacts or contacts_service. Ask for runtime permission (READ_CONTACTS / iOS Contacts permission).
+
+Mapping & deduplication:
+
+On import, match by phone number normalized (strip spaces, leading zeros/country codes) to detect duplicates and prompt for merge.
+
+Allow setting which fields to import (name, phone, address).
+
+CRUD within app:
+
+Full create, edit, delete of customer records in the app. Edits do not have to write back to phone contacts by default.
+
+Optional toggle: Sync changes to phone contacts (if user enables, request WRITE_CONTACTS permission and perform write operations). Show clear warnings before writing to system contacts.
+
+Audit: record import action in the audit log with counts (imported, merged, skipped).
+
+7) UI / Screens (recommended)
+
+Onboarding / Permissions (contacts, optional Drive sign-in).
+
+Home (quick summary, today’s total liters count).
+
+Customers list (search, filter, import from contacts, add new).
+
+Customer detail (history, preferred sessions, default price, template extras).
+
+Daily entry screen (quick bulk mode + single-customer detailed mode).
+
+Orders list (by date).
+
+Backup center (Create backup, List Drive backups with notes, Restore, Update).
+
+Reports (choose template, filters, export PDF/PNG, share).
+
+Settings (device id, backup folder name, encryption toggle, export CSV).
+
+Conflict resolution modal (when restoring/merging backups).
+
+UX tips:
+
+Large increment buttons for liters.
+
+Show small badges for manual price when unit_price differs from default.
+
+Provide an UNDO snackbar for destructive changes.
+
+Show last local backup timestamp on Backup center.
+
+8) Security & privacy
+
+Store local data encrypted (platform DB encryption or encrypt backup export). Option: encrypt backup JSON with AES-256 using a passphrase optionally provided by the user. If encrypted, store passphrase locally in flutter_secure_storage if the user opts in; otherwise require passphrase to restore.
+
+Use OAuth tokens from google_sign_in and do not persist raw tokens insecurely. Use flutter_secure_storage for tokens if caching.
+
+Only request contacts permissions when user triggers import. Explain why permissions are needed in UI.
+
+Keep audit log append-only within the app; for extra tamper evidence, store per-entry checksum chain (optional).
+
+9) Conflict & restore rules (edge cases)
+
+Backups may come from multiple devices. On restore, detect collisions by comparing id and updated_at. Show list of conflicts and allow per-item decision: keep local / keep backup / merge fields.
+
+Always create an automatic pre-restore backup (local) so user can rollback.
+
+Keep a local backup history (configurable keep_last count) before deleting older backups.
+
+10) Tech stack & recommended packages (Flutter)
+
+State management: flutter_riverpod.
+
+Local DB: Isar (fast object DB) or Drift (if you prefer SQL). Both have good Flutter support.
+
+Contacts: flutter_contacts (powerful, cross-platform) or contacts_service.
+
+Google Sign-In & Drive: google_sign_in, googleapis (drive v3) or make direct REST calls using authenticated headers.
+
+PDF/printing: pdf, printing.
+
+File & path: path_provider.
+
+Secure storage: flutter_secure_storage.
+
+Permissions: permission_handler.
+
+Checksum: use crypto package to compute SHA256.
+
+Image capture for PNG reports: screenshot or using RepaintBoundary + ui.Image.
+
+11) File formats & examples
+
+Backup file: .json (optionally .json.aes when encrypted). Include spec_version, created_at, device_id, notes, checksum_sha256, customers, orders, audit_log.
+
+Report exports: .pdf and .png. Provide share intent for WhatsApp, Email, or drive upload (user choice).
+
+CSV export: for accountant or Excel use — customers.csv, orders.csv.
+
+12) Testing & acceptance criteria (short checklist)
+
+Customer CRUD works offline and persists across restarts.
+
+Importing contacts imports selected fields; deduplication works.
+
+Orders can be created with manual price override and extras; audit logs every edit.
+
+Backup creation produces JSON with valid checksum; Drive upload succeeds; file metadata (notes) visible in Drive.
+
+Update backup action replaces selected Drive file contents (or makes safe copy if requested).
+
+Restore preview shows counts and conflicts and successfully restores/merges.
+
+PDF and PNG exports match templates and are shareable.
+
+Permissions prompt only when needed; tokens stored securely.
+
+App does not track or store payment info.
+
+13) Implementation deliverables I can produce next (pick any)
+
+Full pubspec.yaml + minimal starter Flutter project scaffolding (pages & route stubs).
+
+A complete JSON backup schema and sample backup file.
+
+Drive backup integration sample code (OAuth + upload/update file).
+
+A daily-entry screen widget implementation (Riverpod + Isar/Drift example).
+
+PDF report template code + PNG capture snippet.
